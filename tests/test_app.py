@@ -5,7 +5,7 @@ from app import *
 class Tests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.d=Path(self.temp.name);self.db=self.d/'db';self.auth=self.d/'auth'
-        init(self.db);self.auth.write_text(json.dumps({'password':password_hash('example-password-01')}));self.j=Journal(self.db,self.auth,'https://example.test')
+        init(self.db);self.auth.write_text(json.dumps({'password':password_hash('example-password-01')}));self.j=Journal(self.db,self.auth,'https://example.test:8443')
     def tearDown(self):self.temp.cleanup()
     def test_hash(self):
         s=password_hash('example-password-01')
@@ -57,7 +57,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(request('POST','/api/grades/batch',{})[0],404)
             self.assertEqual(request('POST','/api/editor/works',{})[0],401)
             self.assertEqual(request('POST','/api/login',{'password':'example-password-01'},{'Content-Type':'application/json'})[0],403)
-            h={'Origin':'https://example.test','Content-Type':'application/json'}
+            h={'Origin':'https://example.test:8443','Content-Type':'application/json'}
             st,headers,_=request('POST','/api/login',{'password':'example-password-01'},h)
             self.assertEqual(st,200);cookie=headers['Set-Cookie'];self.assertIn('Secure',cookie);self.assertIn('HttpOnly',cookie);self.assertIn('SameSite=Strict',cookie);h['Cookie']=cookie.split(';')[0]
             self.assertEqual(request('GET','/editor',headers=h)[0],200)
