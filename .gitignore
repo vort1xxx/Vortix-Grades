@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.sqlite
+*.sqlite3
+*.db
+*.db-*
+*.sqlite3-*
+auth.json
+*.env
+*.pem
+*.key
+backups/
+private/
