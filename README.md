@@ -29,7 +29,7 @@ curl -fsSL https://raw.githubusercontent.com/vort1xxx/Vortix-Grades/main/install
 
 ## Перенос базы
 
-Скопируй отдельно полученный файл `grades.sqlite3` на VPS с помощью SCP/SFTP. Например, в домашний каталог. Повтори команду установки, добавив параметр `--restore /полный/путь/grades.sqlite3` и подтверди замену базы. Установщик проверит SQLite и сохранит предыдущую копию. Реальные ФИО и оценки никогда не входят в репозиторий.
+Скопируй отдельно полученный файл `grades.sqlite3` на VPS с помощью SCP/SFTP. Например, в домашний каталог. Выполни `sudo grades restore /полный/путь/grades.sqlite3` и подтверди замену базы. Журнал проверит SQLite и сохранит предыдущую копию. При первой установке можно передать установщику `--restore /полный/путь/grades.sqlite3`. Пароль редактора сохраняется. Реальные ФИО и оценки никогда не входят в репозиторий.
 
 ## Обновление и резервная копия
 
@@ -41,6 +41,7 @@ sudo grades update
 sudo grades restart
 sudo grades logs
 sudo grades backup
+sudo grades restore /путь/к/grades.sqlite3
 sudo grades auto-update on
 sudo grades auto-update off
 sudo grades auto-update status

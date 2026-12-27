@@ -11,6 +11,7 @@ grades update             — проверить обновление сейча
 grades restart            — перезапустить журнал
 grades logs               — последние сообщения
 grades backup             — резервная копия SQLite
+grades restore <файл>     — восстановить базу SQLite
 grades auto-update on     — включить автообновление
 grades auto-update off    — выключить автообновление
 grades auto-update status — статус автообновления
@@ -36,6 +37,54 @@ case "$1" in
   backup="/root/vortix-grades-backups/grades-$(date -u +%Y%m%dT%H%M%SZ).sqlite3"
   python3 "$BASE/app.py" backup "$DATA/grades.sqlite3" "$backup"
   echo "Сохранено: $backup";;
+ restore)
+  source="${2:-}"
+  [[ -n "$source" && -f "$source" ]] || { echo 'Укажи существующий файл: grades restore /путь/к/grades.sqlite3';exit 1; }
+  [[ ! "$source" -ef "$DATA/grades.sqlite3" ]] || { echo 'Указана текущая база.';exit 1; }
+  exec 9>/run/lock/vortix-grades.lock
+  flock -n 9 || { echo 'Установка или обновление уже выполняется.';exit 1; }
+  # Validate the selected file before stopping the service or asking for confirmation.
+  python3 "$BASE/app.py" verify "$source"
+  read -r -p 'Заменить текущую базу? Предыдущая сохранится в резервной копии. [y/N]: ' ans </dev/tty
+  case "${ans,,}" in y|yes|д|да) ;; *) echo 'Отменено. База не изменена.';exit 0;; esac
+  install -d -m 0700 /root/vortix-grades-backups
+  backup="/root/vortix-grades-backups/before-restore-$(date -u +%Y%m%dT%H%M%SZ).sqlite3"
+  service=vortix-grades.service
+  was_active=0
+  if systemctl is-active --quiet "$service";then was_active=1;systemctl stop "$service";fi
+  replaced=0
+  complete=0
+  rollback(){
+   local result=$?
+   trap - EXIT
+   if ((!complete));then
+    if ((replaced));then
+     echo 'Ошибка восстановления. Возвращаю предыдущую базу.'
+     systemctl stop "$service" || true
+     python3 "$BASE/app.py" restore "$backup" "$DATA/grades.sqlite3"
+     chown vortixgrades:vortixgrades "$DATA/grades.sqlite3"
+    fi
+    if ((was_active));then systemctl start "$service" || true;fi
+   fi
+   exit "$result"
+  }
+  trap rollback EXIT
+  python3 "$BASE/app.py" backup "$DATA/grades.sqlite3" "$backup"
+  python3 "$BASE/app.py" restore "$source" "$DATA/grades.sqlite3"
+  replaced=1
+  chown vortixgrades:vortixgrades "$DATA/grades.sqlite3"
+  chmod 600 "$DATA/grades.sqlite3"
+  if ((was_active));then
+   systemctl start "$service"
+   for i in {1..20};do
+    if curl -fsS --max-time 2 http://127.0.0.1:8765/health >/dev/null;then complete=1;break;fi
+    sleep 1
+   done
+   ((complete)) || { echo 'Журнал не отвечает после восстановления.';exit 1; }
+  else
+   complete=1
+  fi
+  echo "База восстановлена. Резервная копия: $backup";;
  auto-update)
   case "${2:-status}" in
    on) systemctl enable --now vortix-grades-update.timer;;
