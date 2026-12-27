@@ -16,7 +16,15 @@ class Installer(unittest.TestCase):
   for script in ('install.sh','update.sh','grades'):
    subprocess.run(['bash','-n',str(ROOT/script)],check=True)
   res=subprocess.run(['bash',str(ROOT/'grades'),'help'],capture_output=True,text=True,check=True)
-  for cmd in ('status','update','restart','logs','backup','auto-update on','auto-update off','auto-update status'):self.assertIn('grades '+cmd,res.stdout)
+  for cmd in ('status','update','restart','logs','backup','restore','auto-update on','auto-update off','auto-update status'):self.assertIn('grades '+cmd,res.stdout)
+ def test_manage_dialog_spacing(self):
+  html=(ROOT/'web/editor.html').read_text()
+  dialog=html.split('<dialog id="manageDialog">',1)[1].split('</dialog>',1)[0]
+  self.assertEqual(dialog.count('class="manage-section"'),3)
+  for control in ('newStudent','saveStudent','removeStudent','deleteStudent','removeWork','deleteWork','manageError','closeManage'):
+   self.assertEqual(dialog.count(f'id="{control}"'),1)
+  self.assertIn('#manageDialog .manage-stack{display:grid;gap:16px}',html)
+  self.assertIn('#manageDialog .manage-section{display:grid;gap:10px;',html)
  @unittest.skipUnless(shutil.which('caddy'),'Caddy not installed')
  def test_caddy_adapt(self):
   for port in ['443','8443']:
