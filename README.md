@@ -4,7 +4,7 @@
 
 ## Установка на Debian / Ubuntu
 
-На VPS с доступом в Интернет и свободными портами 80/443:
+На VPS с доступом в Интернет:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/vort1xxx/Vortix-Grades/main/install.sh | sudo bash -s -- --domain example.org --ip 192.0.2.1
@@ -15,9 +15,17 @@ curl -fsSL https://raw.githubusercontent.com/vort1xxx/Vortix-Grades/main/install
 - Просмотр: `https://ДОМЕН/view`
 - Редактор: `https://ДОМЕН/editor`
 
+Если 443 уже занят, журнал можно установить на 8443, не останавливая другие службы:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/vort1xxx/Vortix-Grades/main/install.sh | sudo bash -s -- --domain example.org --ip 192.0.2.1 --https-port 8443
+```
+
+Просмотр: `https://example.org:8443/view`, редактор: `https://example.org:8443/editor`. Для сертификата используется HTTP-01 через свободный порт 80, TLS-ALPN-01 отключён. Caddy продлевает сертификат автоматически. Открой 80 и 8443 извне; порт 443 и другие службы не меняются.
+
 **Важно:** любой, у кого есть ссылка, увидит ФИО и оценки; поисковая индексация отключена, но это не ограничение доступа.
 
-Установщик проверяет DNS и занятые порты; не переписывает настройки существующего прокси и не меняет firewall. Открой 80/443 на VPS штатными средствами. При занятом веб-сервере запусти установщик с `--proxy-only`: он поднимет приложение на 127.0.0.1:8765, а HTTPS нужно настроить в существующем прокси. Проверить сертификат после установки: `sudo journalctl -u vortix-grades-caddy -n 30`.
+Установщик проверяет DNS и занятые порты; не переписывает настройки существующего прокси и не меняет firewall. Для обычной установки открой 80/443; с альтернативным HTTPS-портом — 80 и выбранный порт. При занятом веб-сервере запусти установщик с `--proxy-only`: он поднимет приложение на 127.0.0.1:8765, а HTTPS нужно настроить в существующем прокси. Проверить сертификат после установки: `sudo journalctl -u vortix-grades-caddy -n 30`.
 
 ## Перенос базы
 
@@ -25,7 +33,20 @@ curl -fsSL https://raw.githubusercontent.com/vort1xxx/Vortix-Grades/main/install
 
 ## Обновление и резервная копия
 
-Повтори команду установки (те же домен и режим прокси). База и пароль сохраняются.
+Автообновление включено при первой установке. Раз в сутки проверяется последний стабильный релиз GitHub; перед обновлением создаётся резервная копия SQLite. При ошибке запуска возвращается предыдущий код. База, пароль, домен, порт и настройки прокси сохраняются.
+
+```bash
+sudo grades status
+sudo grades update
+sudo grades restart
+sudo grades logs
+sudo grades backup
+sudo grades auto-update on
+sudo grades auto-update off
+sudo grades auto-update status
+```
+
+Обновление новых системных настроек — повтори команду установки (те же домен и режим прокси).
 
 ```bash
 sudo python3 /opt/vortix-grades/app.py backup /var/lib/vortix-grades/grades.sqlite3 /root/grades-backup.sqlite3

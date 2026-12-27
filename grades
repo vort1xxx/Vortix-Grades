@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+BASE=/opt/vortix-grades
+DATA=/var/lib/vortix-grades
+case "${1:-help}" in
+ help|-h|--help)
+  cat <<'EOF'
+grades status             — состояние журнала
+grades update             — проверить обновление сейчас
+grades restart            — перезапустить журнал
+grades logs               — последние сообщения
+grades backup             — резервная копия SQLite
+grades auto-update on     — включить автообновление
+grades auto-update off    — выключить автообновление
+grades auto-update status — статус автообновления
+EOF
+  exit 0;;
+esac
+[[ "$EUID" == 0 ]] || { echo 'Запусти команду через sudo grades.';exit 1; }
+case "$1" in
+ status)
+  echo "Версия: $(cat "$BASE/VERSION")"
+  systemctl --no-pager status vortix-grades.service || true
+  if [[ -f /etc/systemd/system/vortix-grades-caddy.service ]];then systemctl --no-pager status vortix-grades-caddy.service || true;fi;;
+ update) systemctl start vortix-grades-update.service; journalctl -u vortix-grades-update.service -n 10 --no-pager;;
+ restart)
+  exec 9>/run/lock/vortix-grades.lock
+  flock -n 9 || { echo 'Обновление уже выполняется.';exit 1; }
+  systemctl restart vortix-grades.service;;
+ logs) journalctl -u vortix-grades.service -u vortix-grades-caddy.service -u vortix-grades-update.service -n 50 --no-pager;;
+ backup)
+  exec 9>/run/lock/vortix-grades.lock
+  flock -n 9 || { echo 'Обновление уже выполняется.';exit 1; }
+  install -d -m 0700 /root/vortix-grades-backups
+  backup="/root/vortix-grades-backups/grades-$(date -u +%Y%m%dT%H%M%SZ).sqlite3"
+  python3 "$BASE/app.py" backup "$DATA/grades.sqlite3" "$backup"
+  echo "Сохранено: $backup";;
+ auto-update)
+  case "${2:-status}" in
+   on) systemctl enable --now vortix-grades-update.timer;;
+   off) systemctl disable --now vortix-grades-update.timer;;
+   status) systemctl is-enabled vortix-grades-update.timer || true;systemctl list-timers --all vortix-grades-update.timer --no-pager;;
+   *) echo 'grades auto-update on|off|status';exit 1;;
+  esac;;
+ *) echo 'Неизвестная команда. grades help';exit 1;;
+esac

@@ -10,6 +10,8 @@ PROXY=0
 DRY=0
 RESTORE=''
 PORT=8765
+HTTPS_PORT=443
+HTTPS_PORT_SET=0
 BASE=/opt/vortix-grades
 DATA=/var/lib/vortix-grades
 CFG=/etc/vortix-grades
@@ -20,6 +22,7 @@ while (($#)); do
   --email) EMAIL="${2:?Укажи email}";shift 2;;
   --ref) REF="${2:?Укажи версию}";shift 2;;
   --restore) RESTORE="${2:?Укажи путь к SQLite}";shift 2;;
+  --https-port) HTTPS_PORT="${2:?Укажи HTTPS-порт}";HTTPS_PORT_SET=1;shift 2;;
   --proxy-only) PROXY=1;shift;;
   --dry-run) DRY=1;shift;;
   *) echo "Неизвестный параметр: $1" >&2;exit 1;;
@@ -36,14 +39,44 @@ if [[ -z "$IP" ]];then
 fi
 [[ "$IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo 'Некорректный IPv4';exit 1; }
 [[ -z "$EMAIL" || "$EMAIL" =~ ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]] || { echo 'Некорректный email';exit 1; }
+if ((!HTTPS_PORT_SET)) && [[ -f "$CFG/https-port" ]];then HTTPS_PORT="$(cat "$CFG/https-port")";fi
+[[ "$HTTPS_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && ((HTTPS_PORT==443 || HTTPS_PORT>=1024 && HTTPS_PORT<=65535 && HTTPS_PORT!=PORT)) || { echo 'HTTPS-порт: 443 или 1024–65535 (кроме 8765).';exit 1; }
+ORIGIN="https://$DOMAIN"
+if ((HTTPS_PORT!=443));then ORIGIN+=":$HTTPS_PORT";fi
+render_caddyfile(){
+ local tls_alpn='' hsts=''
+ if ((HTTPS_PORT!=443));then tls_alpn='disable_tlsalpn_challenge';else hsts='header Strict-Transport-Security "max-age=31536000"';fi
+ cat <<EOF
+{
+    admin off
+    auto_https disable_redirects
+}
+http://$DOMAIN {
+    redir $ORIGIN{uri} 308
+}
+$ORIGIN {
+    tls {
+        issuer acme https://acme-v02.api.letsencrypt.org/directory {
+            ${EMAIL:+email $EMAIL}
+            $tls_alpn
+        }
+    }
+    reverse_proxy 127.0.0.1:$PORT
+    $hsts
+}
+EOF
+}
 if ((DRY));then
- printf 'Проверка без изменений: %s → %s; приложение 127.0.0.1:%s; внешний прокси %s; версия %s\n' "$DOMAIN" "$IP" "$PORT" "$PROXY" "$REF"
+ printf 'Проверка без изменений: %s → %s; приложение 127.0.0.1:%s; внешний прокси %s; версия %s; HTTPS %s\n' "$DOMAIN" "$IP" "$PORT" "$PROXY" "$REF" "$ORIGIN"
+ if ((!PROXY));then render_caddyfile;fi
  exit 0
 fi
 [[ "$EUID" == 0 ]] || { echo 'Запусти установщик через sudo bash.';exit 1; }
 [[ -f /etc/os-release ]] && . /etc/os-release
 [[ "${ID:-}" == debian || "${ID:-}" == ubuntu ]] || { echo 'Поддерживаются Debian и Ubuntu.';exit 1; }
-command -v systemctl >/dev/null && command -v ss >/dev/null || { echo 'Нужны systemd и ss (iproute2).';exit 1; }
+command -v systemctl >/dev/null && command -v ss >/dev/null && command -v flock >/dev/null || { echo 'Нужны systemd, ss (iproute2) и flock (util-linux).';exit 1; }
+exec 9>/run/lock/vortix-grades.lock
+flock -n 9 || { echo 'Установка или обновление уже выполняется.';exit 1; }
 getent ahostsv4 "$DOMAIN" | awk '{print $1}' | grep -Fxq "$IP" || { echo "DNS $DOMAIN не указывает на $IP. Исправь A-запись.";exit 1; }
 if [[ -f "$CFG/domain" && "$(cat "$CFG/domain")" != "$DOMAIN" ]];then
  echo 'Домен установленного журнала отличается. Новый домен не изменён.';exit 1
@@ -54,10 +87,19 @@ fi
 if ! systemctl is-active --quiet vortix-grades.service && [[ -n "$(ss -H -ltn 'sport = :8765')" ]];then
  echo 'Порт 8765 занят. Установка остановлена.';exit 1
 fi
-if ((!PROXY)) && ! systemctl is-active --quiet vortix-grades-caddy.service;then
- if [[ -n "$(ss -H -ltn '( sport = :80 or sport = :443 )')" ]] || systemctl is-active --quiet caddy.service || systemctl is-enabled --quiet caddy.service;then
-  echo 'Порты 80/443 или существующий Caddy заняты. Ничего не меняю.'
-  echo 'Используй --proxy-only и настрой действующий прокси на 127.0.0.1:8765.';exit 1
+if ((!PROXY));then
+ if systemctl is-active --quiet caddy.service || systemctl is-enabled --quiet caddy.service;then
+  echo 'Существующий Caddy занят. Не меняю его; используй --proxy-only.';exit 1
+ fi
+ OLD_HTTPS_PORT=443
+ if [[ -f "$CFG/https-port" ]];then OLD_HTTPS_PORT="$(cat "$CFG/https-port")";fi
+ if ! systemctl is-active --quiet vortix-grades-caddy.service;then
+  if [[ -n "$(ss -H -ltn "( sport = :80 or sport = :$HTTPS_PORT )")" ]];then
+   echo "Порт 80 или $HTTPS_PORT уже занят. Ничего не меняю."
+   echo 'Если 443 занят, выбери --https-port 8443 (80 должен быть свободен).';exit 1
+  fi
+ elif [[ "$OLD_HTTPS_PORT" != "$HTTPS_PORT" ]] && [[ -n "$(ss -H -ltn "sport = :$HTTPS_PORT")" ]];then
+  echo "Новый HTTPS-порт $HTTPS_PORT уже занят. Ничего не меняю.";exit 1
  fi
 fi
 if [[ -n "$RESTORE" && ! -f "$RESTORE" ]];then echo 'Файл SQLite не найден';exit 1;fi
@@ -67,8 +109,10 @@ if ((${#missing[@]}));then apt-get update;apt-get install -y "${missing[@]}";fi
 tmp="$(mktemp -d)";trap 'rm -rf -- "$tmp"' EXIT
 curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/$REPO/archive/refs/heads/$REF.tar.gz" -o "$tmp/release.tgz" || curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/$REPO/archive/refs/tags/$REF.tar.gz" -o "$tmp/release.tgz"
 mkdir "$tmp/src";tar -xzf "$tmp/release.tgz" --strip-components=1 -C "$tmp/src"
-[[ -s "$tmp/src/app.py" && -s "$tmp/src/VERSION" && -s "$tmp/src/web/editor.html" ]] || { echo 'Архив неполный';exit 1; }
+[[ -s "$tmp/src/app.py" && -s "$tmp/src/VERSION" && -s "$tmp/src/web/editor.html" && -s "$tmp/src/update.sh" && -s "$tmp/src/grades" ]] || { echo 'Архив неполный';exit 1; }
 python3 -m py_compile "$tmp/src/app.py"
+bash -n "$tmp/src/update.sh"
+bash -n "$tmp/src/grades"
 if [[ -n "$RESTORE" ]];then python3 "$tmp/src/app.py" verify "$RESTORE";fi
 if [[ ! -f "$CFG/auth.json" ]];then
  python3 "$tmp/src/app.py" passwd "$tmp/auth.json"
@@ -85,6 +129,9 @@ install -d -m 0755 "$BASE"
 install -d -o vortixgrades -g vortixgrades -m 0700 "$DATA"
 install -d -o root -g vortixgrades -m 0750 "$CFG"
 install -m 0644 "$tmp/src/app.py" "$tmp/src/VERSION" "$BASE/"
+install -m 0755 "$tmp/src/update.sh" "$BASE/update.sh"
+install -m 0755 "$tmp/src/grades" "$BASE/grades"
+if [[ ( -e /usr/local/bin/grades || -L /usr/local/bin/grades ) && ! /usr/local/bin/grades -ef "$BASE/grades" ]];then echo "Команда grades уже существует; доступна $BASE/grades";else ln -sfn "$BASE/grades" /usr/local/bin/grades;fi
 install -d -m 0755 "$BASE/web";install -m 0644 "$tmp/src/web/"*.html "$tmp/src/web/"*.js "$BASE/web/"
 printf '%s\n' "$DOMAIN" > "$CFG/domain"
 printf '%s\n' "$PROXY" > "$CFG/mode"
@@ -111,7 +158,7 @@ After=network.target
 [Service]
 User=vortixgrades
 Group=vortixgrades
-ExecStart=/usr/bin/python3 $BASE/app.py serve --db $DATA/grades.sqlite3 --auth $CFG/auth.json --origin https://$DOMAIN --port $PORT
+ExecStart=/usr/bin/python3 $BASE/app.py serve --db $DATA/grades.sqlite3 --auth $CFG/auth.json --origin $ORIGIN --port $PORT
 Restart=on-failure
 UMask=0077
 NoNewPrivileges=true
@@ -127,21 +174,7 @@ if ((!PROXY));then
  install -d -m 0700 -o caddy -g caddy /var/lib/vortix-grades-caddy
  # Only write our own configuration, never the default Caddyfile.
  install -d -m 0755 /etc/vortix-grades-caddy
- cat > /etc/vortix-grades-caddy/Caddyfile <<EOF
-{
-    admin off
-}
-$DOMAIN {
-    tls {
-        issuer acme {
-            ca https://acme-v02.api.letsencrypt.org/directory
-            ${EMAIL:+email $EMAIL}
-        }
-    }
-    reverse_proxy 127.0.0.1:$PORT
-    header Strict-Transport-Security "max-age=31536000"
-}
-EOF
+ render_caddyfile > /etc/vortix-grades-caddy/Caddyfile
  chmod 644 /etc/vortix-grades-caddy/Caddyfile
  caddy validate --config /etc/vortix-grades-caddy/Caddyfile --adapter caddyfile
  cat > /etc/systemd/system/vortix-grades-caddy.service <<'EOF'
@@ -167,6 +200,27 @@ Restart=on-failure
 WantedBy=multi-user.target
 EOF
 fi
+AUTO_NEW=0
+[[ -f /etc/systemd/system/vortix-grades-update.timer ]] || AUTO_NEW=1
+cat > /etc/systemd/system/vortix-grades-update.service <<EOF
+[Unit]
+Description=Vortix Grades automatic update
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=$BASE/update.sh
+EOF
+cat > /etc/systemd/system/vortix-grades-update.timer <<'EOF'
+[Unit]
+Description=Check Vortix Grades release daily
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=3600
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
 systemctl daemon-reload
 systemctl enable vortix-grades.service
 systemctl restart vortix-grades.service
@@ -175,10 +229,13 @@ curl -fsS --max-time 2 http://127.0.0.1:$PORT/health >/dev/null || { journalctl 
 if ((!PROXY));then
  systemctl enable vortix-grades-caddy.service
  systemctl restart vortix-grades-caddy.service
- echo "Caddy автоматически получает и продлевает сертификат Let's Encrypt. Порты 80/443 должны быть доступны извне."
+ printf '%s\n' "$HTTPS_PORT" > "$CFG/https-port"
+ echo "Caddy автоматически получает и продлевает сертификат Let's Encrypt. Порты 80/$HTTPS_PORT должны быть доступны извне."
 else
+ printf '%s\n' "$HTTPS_PORT" > "$CFG/https-port"
  echo 'Настрой действующий HTTPS-прокси на http://127.0.0.1:8765. Установщик не трогает его сертификаты.'
 fi
-echo "Просмотр: https://$DOMAIN/view"
-echo "Редактор: https://$DOMAIN/editor"
+if ((AUTO_NEW));then systemctl enable --now vortix-grades-update.timer;fi
+echo "Просмотр: $ORIGIN/view"
+echo "Редактор: $ORIGIN/editor"
 echo 'Состояние HTTPS проверяй: sudo journalctl -u vortix-grades-caddy -n 30'
